@@ -33,6 +33,13 @@ const state = {
   userScrolled: false,
   workflow: null,
   workflowAge: null,
+  workflowMeta: {},      // label / path / source of the mirrored workflow
+  workflowInstances: [], // every frontend that reported in
+  workflowError: "",     // last failure reported by a frontend
+  workflowNodes: 0,
+  workflowUpdated: 0,
+  selectedInstance: "",  // the frontend the user picked ("" = automatic)
+  backendHasPicker: false, // false on an old ComfyUI (no "selected" in the reply)
   config: null,
   saved: new Map(),    // civitai id -> { name, runId, savedAt }
 };
@@ -47,8 +54,10 @@ const runner = {
   runId: null,
   pollTimer: null,
   base: null,          // frozen copy of the workflow this batch runs against
-  baseLockedAt: null,
-  queued: new Set(),   // ids already queued this run, so appends cannot duplicate
+  baseLockedAt: 0,     // when that copy was frozen
+  baseMeta: {},        // label / source of the frozen workflow
+  variant: "",         // the variant name this batch counts under
+  queuedCount: 0,      // ids this batch already claimed (dedupe scope)
 };
 
 /** Fetch with a hard timeout, so a stuck request cannot hang the panel forever. */
@@ -517,12 +526,37 @@ function openViewer(index) {
   if (!item) return;
 
   viewer.index = index;
-  $("viewer-img").src = fullSizeUrl(item);
-  $("viewer-img").alt = `civitai ${item.id}`;
-  $("viewer-open").href = `https://civitai.com/images/${item.id}`;
+
+  const image = $("viewer-img");
+  const video = $("viewer-video");
+  if (isVideoItem(item)) {
+    // The mp4 is streamed through the plugin, because the browser cannot
+    // reach the CDN on its own, and the route forwards Range requests so
+    // the clip can be scrubbed instead of only played from the start.
+    image.removeAttribute("src");
+    image.hidden = true;
+    video.hidden = false;
+    video.src = isBrowserMode()
+      ? item.url
+      : `/cph/media?url=${encodeURIComponent(item.url)}`;
+    const still = thumbnailOf(item) || item.url;
+    video.poster = isBrowserMode()
+      ? still
+      : `/cph/image?w=960&url=${encodeURIComponent(still)}`;
+    video.load();
+  } else {
+    video.pause();
+    video.removeAttribute("src");
+    video.hidden = true;
+    image.hidden = false;
+    image.src = fullSizeUrl(item);
+    image.alt = `civitai ${item.id}`;
+  }
+
+  $("viewer-open").href = `${sourceHost()}/images/${item.id}`;
   $("viewer-title").textContent = `#${index + 1} / ${state.items.length} · ${item.baseModel || ""} · ${item.username || ""}`;
 
-  const prompt = (item.meta && item.meta.prompt) || "";
+  const prompt = promptTextOf(item);
   const negative = (item.meta && item.meta.negativePrompt) || "";
   $("viewer-meta").textContent = "";
   const line = document.createElement("div");
@@ -541,6 +575,9 @@ function openViewer(index) {
 function closeViewer() {
   $("viewer").hidden = true;
   $("viewer-img").removeAttribute("src");
+  const video = $("viewer-video");
+  video.pause();
+  video.removeAttribute("src");
   setZoom(false);
   viewer.index = -1;
 }
@@ -658,7 +695,10 @@ async function fetchRange(offset, count) {
         { ...filters, limit: pageSize, page, cursor: undefined },
         $("f-withMeta").checked
       );
-      return { items: data.items || [], hasMore: Boolean(data.nextCursor) };
+      const items = data.items || [];
+      // An empty page means the offset ran past the end of the model's images,
+      // even though the API still hands back a nextCursor.
+      return { items, hasMore: items.length > 0 && Boolean(data.nextCursor) };
     }
   }
 
@@ -781,9 +821,56 @@ function showPage(items, pageNumber) {
   setStatus(`第 ${pageNumber} 页：显示 ${shown.length} 张${hiddenNote}`);
 }
 
+/** Is this item a video? The API says so with "type". */
+function isVideoItem(item) {
+  return String((item && item.type) || "").toLowerCase() === "video";
+}
+
+/**
+ * The site a source link should point at.
+ *
+ * civitai.com redirects its mature library to civitai.red, so a link that
+ * goes straight to the second domain saves the user that extra hop.
+ */
+function sourceHost() {
+  return (state.config && state.config.source_host) || "https://civitai.red";
+}
+
+/** The still frame Civitai generated for a video post. */
+function thumbnailOf(item) {
+  const thumb = item && item.thumbnail;
+  if (thumb && typeof thumb === "object") return thumb.url || "";
+  return "";
+}
+
+/**
+ * The prompt text of an item, even when it only lives in the workflow.
+ *
+ * A video often keeps its prompt inside the embedded ComfyUI graph instead
+ * of in meta.prompt, so the text is dug out of the graph as well.
+ */
+function promptTextOf(item) {
+  const meta = (item && item.meta) || {};
+  if (typeof meta.prompt === "string" && meta.prompt.trim()) return meta.prompt;
+
+  const graph = meta.comfy || meta.workflow;
+  if (graph && typeof graph === "object" && Array.isArray(graph.nodes)) {
+    for (const node of graph.nodes) {
+      if (!node || node.type !== "CLIPTextEncode") continue;
+      const values = node.widgets_values;
+      const text = Array.isArray(values) ? values[0] : values;
+      if (typeof text === "string" && text.trim()) return text;
+    }
+  }
+  return "";
+}
+
 function hasPromptFor(item) {
-  const meta = item.meta;
-  if (!meta) return false;
+  // The server decides this, because a video keeps its prompt inside the
+  // embedded workflow rather than in meta.prompt, and the two sides must
+  // agree on what "has a prompt" means.
+  if (item && typeof item.hasPrompt === "boolean") return item.hasPrompt;
+  const meta = (item && item.meta) || {};
   if (typeof meta.prompt === "string" && meta.prompt.trim()) return true;
   return Boolean(meta.workflow || meta.comfy);
 }
@@ -822,21 +909,34 @@ function card(item, index) {
   el.className = "card" + (state.selected.has(item.id) ? " selected" : "");
   el.dataset.id = item.id;
 
+  const isVideo = isVideoItem(item);
   const img = document.createElement("img");
   img.loading = "lazy";
   img.decoding = "async";
+  // A video is served as an mp4, which an <img> cannot show at all, so the
+  // card uses the still frame Civitai generated for it. That is a fraction
+  // of the size, and the mp4 is only pulled once the clip is opened.
+  const preview = isVideo ? (thumbnailOf(item) || item.url) : item.url;
   // The browser cannot reach image.civitai.com on its own here, so images are
   // streamed through the plugin, which uses the outbound proxy and downscales
   // them. Saving originals is a separate, explicit action.
   img.src = isBrowserMode()
-    ? item.url
-    : `/cph/image?w=480&url=${encodeURIComponent(item.url)}`;
+    ? preview
+    : `/cph/image?w=480&url=${encodeURIComponent(preview)}`;
   img.alt = `civitai ${item.id}`;
   img.addEventListener("error", () => {
     el.classList.add("broken");
     img.remove();
   });
   el.appendChild(img);
+
+  if (isVideo) {
+    el.classList.add("video");
+    const play = document.createElement("span");
+    play.className = "playbadge";
+    play.textContent = "▶";
+    el.appendChild(play);
+  }
 
   const idx = document.createElement("div");
   idx.className = "idx";
@@ -847,7 +947,7 @@ function card(item, index) {
   // exposes reaction counters read-only, so liking has to happen on the site.
   const open = document.createElement("a");
   open.className = "openlink";
-  open.href = `https://civitai.com/images/${item.id}`;
+  open.href = `${sourceHost()}/images/${item.id}`;
   open.target = "_blank";
   open.rel = "noopener noreferrer";
   open.title = "在 Civitai 打开原页";
@@ -862,7 +962,7 @@ function card(item, index) {
 
   const badges = document.createElement("span");
   badges.className = "badges";
-  const hasPrompt = Boolean((item.meta && item.meta.prompt) || (item.meta && item.meta.workflow));
+  const hasPrompt = hasPromptFor(item);
   if (hasPrompt) badges.appendChild(badge("wf", "prompt"));
   else badges.appendChild(badge("noprompt", "no prompt"));
   if (item.nsfwLevel && item.nsfwLevel !== "None") badges.appendChild(badge("", item.nsfwLevel));
@@ -1043,8 +1143,14 @@ async function loadVersions(model) {
 async function sendSelection() {
   const items = selectedItems();
   if (!items.length) { setStatus("没有选中任何图"); return; }
-  await postJSON("/cph/selection", { items });
-  setStatus(`已写入 ${items.length} 条到 CPH Prompt List`);
+  try {
+    await postJSON("/cph/selection", { items });
+    setStatus(`已写入 ${items.length} 条到 CPH Prompt List`);
+  } catch (error) {
+    // Same reason as the run button: a failing request must say so.
+    setStatus(`写入失败：${error.message}`);
+    log(`写入失败：${error.message}`, "err");
+  }
 }
 
 async function saveSelection() {
@@ -1077,23 +1183,311 @@ async function saveSelection() {
   }
 }
 
-/* ------------------------------------------------------------------ */
-/* workflow inspection                                                */
-/* ------------------------------------------------------------------ */
+
 
 async function loadWorkflow(force) {
   try {
     const res = await fetchWithTimeout("/cph/workflow");
     const data = await res.json();
-    if (!data.workflow) { setStatus("画布里还没有可同步的工作流"); return; }
-    if (!force && runner.running) return;
+
+    state.workflowMeta = data.meta || {};
+    state.workflowInstances = data.instances || [];
+    state.workflowError = data.error || "";
+    state.workflowUpdated = data.updated || 0;
+    state.selectedInstance = data.selected || "";
+    // An older ComfyUI answers without "selected" and without per-frontend
+    // graphs. The picker cannot work against it, and an empty dropdown would
+    // look like a broken panel rather than an outdated backend.
+    state.backendHasPicker = Object.prototype.hasOwnProperty.call(data, "selected");
+    renderWorkflowSelect();
+    renderVariantHint();
+
+    if (!data.workflow) {
+      setStatus("画布里还没有可同步的工作流");
+      state.workflowAge = null;
+      state.workflowNodes = 0;
+      state.workflowHasCph = undefined;
+      renderWorkflowAge();
+      renderWorkflowSource();
+      return;
+    }
+
     state.workflow = data.workflow;
     state.workflowAge = data.age;
+    state.workflowNodes = Object.keys(data.workflow).length;
+    // The batch writes the prompt into a CivitPromptList node. If the picked
+    // workflow has none, the queue stays empty and the reason is not obvious,
+    // so the panel says so instead of letting the user guess.
+    state.workflowHasCph = Object.values(data.workflow).some(
+      (node) => node && node.class_type === "CivitPromptList"
+    );
+
+    // While a batch runs, the *running* batch keeps the graph it froze, and
+    // the panel has to say so. That line lives next to the batch controls
+    // ("批量基准工作流"), not here: what this picker holds is what the next
+    // batch will run against, and the user may well have switched it while
+    // the current batch is still going.
+    if (!force && runner.running && runner.baseLockedAt) {
+      renderBatchBase();
+    }
+
     populateNodePickers();
+    renderWorkflowAge();
+    renderWorkflowSource();
   } catch (error) {
     /* transient */
   }
 }
+
+/**
+ * List every open ComfyUI frontend, so the user can say which one they mean.
+ *
+ * The old "resync" button asked the page to push its graph again. That only
+ * works while the page is awake and in the foreground — a background tab has
+ * its timers throttled to about a minute, and with several frontends open
+ * the last one to answer won. Picking from a list needs nothing from the
+ * page: the server already holds each frontend's graph.
+ */
+function renderWorkflowSelect() {
+  const select = $("wf-select");
+  if (!select) return;
+
+  const items = state.workflowInstances || [];
+  const current = state.selectedInstance || "";
+
+  // The panel re-reads the list every few seconds. Rebuilding the options
+  // while the dropdown is open would close it under the user's cursor, so
+  // only touch the DOM when the visible content actually changed.
+  const signature = JSON.stringify([
+    current,
+    state.backendHasPicker,
+    items.map((item) => [
+      item.key, item.label, item.source, item.nodes, item.error, item.pushed,
+      item.hasCph,
+    ]),
+  ]);
+  if (select.dataset.signature === signature) return;
+  select.dataset.signature = signature;
+
+  select.textContent = "";
+
+  const auto = document.createElement("option");
+  auto.value = "";
+  if (!state.backendHasPicker) {
+    auto.textContent = "（后端未更新，重启 ComfyUI 后可选工作流）";
+    select.appendChild(auto);
+    select.value = "";
+    select.disabled = true;
+    select.title = "重启 ComfyUI 后，这里会列出所有打开的工作流，可选择当前使用哪个";
+    return;
+  }
+
+  auto.textContent = items.length
+    ? "自动（用最近改过图的那份）"
+    : "自动（还没有工作流同步过来）";
+  select.appendChild(auto);
+
+  for (const item of items) {
+    const option = document.createElement("option");
+    option.value = item.key || "";
+    const parts = [`《${item.label || "未命名工作流"}》`];
+    parts.push(item.source || "未知来源");
+    if (item.instance) parts.push(`(${item.instance})`);
+    if (item.nodes) parts.push(`${item.nodes} 个节点`);
+    if (item.hasGraph) {
+      // The batch needs a CivitPromptList node to write the prompt into. A
+      // workflow without one is listed but marked, so the user does not pick
+      // it and then wonder why the queue stayed empty.
+      parts.push(item.hasCph ? "有 CPH 节点" : "没有 CPH 节点（跑不了批量）");
+    }
+    if (item.error) parts.push("同步失败");
+    if (!item.hasGraph) parts.push("还没同步图");
+    if (item.selected) parts.push("← 当前使用");
+    option.textContent = parts.join(" · ");
+    select.appendChild(option);
+  }
+
+  select.value = current;
+  select.disabled = !items.length;
+  select.title = items.length
+    ? "选择批量执行用哪个工作流（不会改变 ComfyUI 画面）"
+    : "还没有工作流同步过来：打开 ComfyUI 页面并切换一次工作流即可";
+}
+
+/** Work against another workflow. */
+async function selectWorkflowInstance() {
+  const select = $("wf-select");
+  if (!select) return;
+  const key = select.value || "";
+  try {
+    await postJSON("/cph/workflow/select", { key });
+    await loadWorkflow(true);
+    const label = state.workflowMeta?.label || "未命名工作流";
+    setStatus(key ? `已切到《${label}》` : "已回到自动模式（用最近改过图的那份）");
+  } catch (error) {
+    // The picker needs the backend that keeps every frontend's graph. An
+    // older ComfyUI does not have that route. aiohttp answers an unknown
+    // path with 405 for POST (only GET is registered on the catch-all), so
+    // 404 is not the only sign of an outdated backend.
+    const stale = /Not Found|404|405|Method Not Allowed/i.test(error.message)
+      ? "（后端还是旧版本，重启一次 ComfyUI 后才有这个功能）"
+      : "";
+    setStatus(`切换失败：${error.message}${stale}`);
+    log(`切换失败：${error.message}`, "err");
+    // Put the dropdown back on what the server actually holds.
+    await loadWorkflow(false);
+  }
+}
+
+/**
+ * Show which workflow the panel is working against, and how old it is.
+ *
+ * The label is the name ComfyUI puts on the workflow tab. Without it the
+ * panel only shows a node list, which cannot be compared with what is
+ * actually on screen.
+ */
+/**
+ * The variant name this batch will count under.
+ *
+ * Same rule as the backend's saver.variant_label(): the manual override wins,
+ * otherwise the workflow's tab name is used, cleaned up into a short label.
+ */
+function effectiveVariant(label, override) {
+  let text = String(override || "").trim() || String(label || "").trim();
+  text = text.replace(/\\/g, "/").split("/").pop() || "";
+  if (text.includes(".")) text = text.slice(0, text.lastIndexOf("."));
+  text = text.replace(/[^\w.-]+/g, "_").replace(/^[._-]+|[._-]+$/g, "");
+  return text || "default";
+}
+
+/**
+ * Show which variant is in effect right now.
+ *
+ * The variant decides what "already generated" means, so a manual override
+ * that pins it — across a workflow switch — is exactly what made "I changed
+ * the workflow and it skipped everything" look like a bug. Say it out loud
+ * instead of leaving it in an input box.
+ */
+function renderVariantHint() {
+  const el = $("t-variant-hint");
+  if (!el) return;
+  const input = $("t-variant");
+  const label = (state.workflowMeta && state.workflowMeta.label) || "";
+  const override = input ? input.value.trim() : "";
+  const variant = effectiveVariant(label, override);
+
+  if (!label && !override) {
+    el.textContent = "还没有工作流，变体名留空时默认用「default」";
+    el.className = "muted";
+    return;
+  }
+  if (override) {
+    el.textContent = `下一批变体「${variant}」· 手填的值，换工作流也不会跟着变`;
+    el.className = "muted warn";
+    return;
+  }
+  el.textContent = `下一批变体「${variant}」· 跟着工作流名走`;
+  el.className = "muted";
+}
+
+function renderWorkflowAge() {
+  const el = $("wf-age");
+  if (!el) return;
+  const age = state.workflowAge;
+  if (!state.workflow) {
+    el.textContent = "画布工作流：未同步（ComfyUI 页面未打开或未刷新）";
+    el.className = "muted warn";
+    return;
+  }
+  const label = (state.workflowMeta && state.workflowMeta.label) || "未命名工作流";
+  const nodes = state.workflowNodes ? `${state.workflowNodes} 个节点 · ` : "";
+  // The server sends a float age; showing it raw reads like a bug report.
+  const seconds = Math.max(0, Math.round(Number(state.workflowAge) || 0));
+  // Say which workflow this is, and that it is the one the batch will use.
+  // "Which workflow am I running?" was answered by nothing at all before.
+  const picked = state.selectedInstance
+    ? "（下拉里选的）"
+    : "（自动：最近改过图的）";
+  // A workflow without the CPH node cannot take a prompt. Say it here, so the
+  // reason the queue stays empty is on screen instead of in the batch log.
+  const noCph =
+    state.workflowHasCph === false ? " · ⚠ 没有 CPH 节点，跑不了批量" : "";
+  el.textContent = `当前工作流：《${label}》 · ${nodes}${seconds} 秒前 ${picked}${noCph}`;
+  el.className =
+    seconds > 30 || state.workflowHasCph === false ? "muted warn" : "muted";
+}
+
+/**
+ * Say where the mirrored workflow came from.
+ *
+ * ComfyUI Desktop's embedded browser and every open browser tab run this
+ * bridge, and they all push into one server slot. Naming the winner — and
+ * the losers — is the only way to tell a stale mirror from the workflow
+ * that is actually on screen.
+ */
+function renderWorkflowSource() {
+  const el = $("wf-source");
+  if (!el) return;
+
+  const meta = state.workflowMeta || {};
+  const parts = [];
+
+  if (state.workflowError) parts.push(`⚠ ${state.workflowError}`);
+  if (meta.source) {
+    parts.push(`来源：${meta.source}${meta.instance ? ` (${meta.instance})` : ""}`);
+  }
+
+  // The workflow that is mirrored right now is not an "other" one. In auto
+  // mode there is no selection to compare against, so compare against the
+  // mirror itself — otherwise the current workflow gets listed as another
+  // one, and the count is off by one.
+  const currentKey =
+    state.selectedInstance ||
+    (meta.instance && meta.path ? `${meta.instance}|${meta.path}` : "");
+  const others = (state.workflowInstances || []).filter(
+    (item) => item.key && item.key !== currentKey
+  );
+  if (others.length) {
+    const names = others
+      .map((item) => `《${item.label || "未命名"}》${item.source ? `(${item.source})` : ""}`)
+      .join("、");
+    parts.push(`另有 ${others.length} 个工作流：${names} —— 用上面的下拉选当前用哪个`);
+  }
+
+  el.textContent = parts.join("　|　");
+  el.className = state.workflowError || others.length ? "muted warn" : "muted";
+}
+
+/**
+ * Show the workflow the batch is pinned to.
+ *
+ * The runner freezes one graph when the batch starts and keeps using it, so
+ * a workflow changed on the canvas afterwards does not affect a running
+ * batch. Without this line the panel would show the new graph while the
+ * batch quietly runs the old one.
+ */
+function renderBatchBase() {
+  const el = $("t-base");
+  if (!el) return;
+  const meta = runner.baseMeta || {};
+  if (!runner.baseLockedAt) {
+    el.textContent = "批量基准工作流：尚未锁定（开始执行时冻结当前画布）";
+    el.className = "muted";
+    return;
+  }
+  const label = meta.label || "未命名工作流";
+  const ago = Math.max(0, Math.round(Date.now() / 1000 - runner.baseLockedAt));
+  // The variant decides what "already generated" means, so it belongs on
+  // this line: a run that skips everything usually means the variant is
+  // the one that ran before.
+  const variant = runner.variant ? ` · 变体「${runner.variant}」` : "";
+  el.textContent = `批量基准工作流：《${label}》 · ${meta.source || "未知来源"} · 锁定于 ${ago} 秒前${variant}`;
+  el.className = ago > 300 ? "muted warn" : "muted";
+}
+
+/* ------------------------------------------------------------------ */
+/* the workflow picker                                                 */
+/* ------------------------------------------------------------------ */
 
 const IMAGE_TAIL_TYPES = new Set([
   "VAEDecode", "VAEDecodeTiled", "ImageScale", "ImageUpscaleWithModel", "ImageBatch",
@@ -1343,18 +1737,54 @@ function batchOptions() {
     varySeed: $("t-vary-seed").checked,
     prefix: $("t-prefix").value.trim() || "cph_runs",
     depth: Math.max(1, Number($("t-depth").value) || 10),
+    // The variant names this run in the compare view. Empty means "use the
+    // canvas workflow name", which is what most runs want.
+    variant: $("t-variant").value.trim(),
+    // Skipping is per variant: re-running the same sources under a different
+    // model is the whole point of the compare view, so it must not be
+    // blocked by the previous run.
+    skipExisting: $("t-skip-saved").checked,
+  };
+}
+
+/**
+ * What the backend needs to start a batch.
+ *
+ * The workflow travels with the request so the runner freezes exactly the
+ * graph the panel is showing, instead of whatever happens to sit in the
+ * server slot at that moment. The label travels with it, so the panel can
+ * later say which workflow the batch is still running.
+ */
+function batchPayload(entries) {
+  return {
+    entries,
+    options: batchOptions(),
+    workflow: state.workflow,
+    meta: state.workflowMeta,
   };
 }
 
 /** Send the selection to the backend; it owns the pacing from here. */
 async function enqueueSelected() {
+  try {
+    await runSelected();
+  } catch (error) {
+    // The request used to sit outside any try/catch, so a failing backend
+    // rejected the click handler's promise and nothing was written anywhere:
+    // the button looked dead and the panel said nothing at all.
+    setStatus(`提交失败：${error.message}`);
+    log(`提交失败：${error.message}`, "err");
+  }
+}
+
+async function runSelected() {
   const ids = new Set(state.selected);
   const snapshot = await fetchWithTimeout("/cph/batch/state").then((r) => r.json()).catch(() => null);
 
   if (!ids.size) {
     // With nothing selected the button resumes a queue that is only loaded.
     if (snapshot && snapshot.pending) {
-      await postJSON("/cph/batch/start", { entries: [], options: batchOptions() }).catch(() => {});
+      await postJSON("/cph/batch/start", batchPayload([])).catch(() => {});
       await refreshBatchState();
     } else {
       setStatus("没有选中任何图");
@@ -1369,22 +1799,33 @@ async function enqueueSelected() {
   if (withoutPrompt) log(`${withoutPrompt} 条没有 prompt，已跳过`, "err");
 
   if ($("t-dedupe").checked) {
-    const queued = new Set((snapshot && snapshot.queuedIds) || []);
+    // The backend owns the list of ids this batch already claimed (waiting,
+    // running or finished). Without it a second "start" re-queues the work
+    // the first one already ran.
+    if (!snapshot) {
+      log("读不到后端队列状态，本次没有去重（可能重复执行）", "err");
+    }
+    const queued = new Set(((snapshot && snapshot.queuedIds) || []).map(String));
     const seen = new Set();
+    const before = entries.length;
     entries = entries.filter((entry) => {
-      if (queued.has(entry.id) || seen.has(entry.id)) return false;
-      seen.add(entry.id);
+      const key = String(entry.id);
+      if (queued.has(key) || seen.has(key)) return false;
+      seen.add(key);
       return true;
     });
+    const dropped = before - entries.length;
+    if (dropped) {
+      log(`${dropped} 条本批次已排队过（待发/执行中/已完成），已跳过；取消「同批次内自动去重」可重复执行`);
+    }
   }
 
   if ($("t-skip-saved").checked && state.saved.size) {
-    const kept = entries.filter((entry) => !state.saved.has(String(entry.id)));
-    const dropped = entries.length - kept.length;
-    if (dropped) {
-      log(`${dropped} 条已保存过原始素材，按设置跳过（取消勾选可重新生成）`);
-      entries = kept;
-    }
+    // The panel used to drop these here, but "already saved" says nothing
+    // about the current model: the same source has to be allowed to run
+    // again under a different variant, which is what the comparison needs.
+    // The backend owns this decision now, because only it knows the variant.
+    log("跳过判定交给后端（按当前变体），同一批源图换模型可重复执行");
   }
 
   if (!entries.length) {
@@ -1396,9 +1837,31 @@ async function enqueueSelected() {
     const target = snapshot && (snapshot.accepting || snapshot.inflight)
       ? "/cph/batch/add"
       : "/cph/batch/start";
-    await postJSON(target, { entries, options: batchOptions() });
-    log(`已提交 ${entries.length} 条到后端队列`);
-    setStatus(`后端已接管 ${entries.length} 条`);
+    // The workflow travels with the request either way: the user may have
+    // picked a different one in the dropdown above, and the batch has to run
+    // against that one — with its own variant, so the same sources are not
+    // skipped as "already produced" under the previous workflow.
+    const result = await postJSON(target, batchPayload(entries));
+    // Report what the backend actually took, not what we sent. The runner
+    // skips entries it already produced under this variant, and reporting our
+    // own count made an empty queue look like a batch that had started.
+    const added = typeof result.added === "number" ? result.added : (result.pending || 0);
+    const skipped = result.skipped || {};
+    const reasons = [];
+    if (skipped.noPrompt) reasons.push(`${skipped.noPrompt} 条没有 prompt`);
+    if (skipped.done) reasons.push(`${skipped.done} 条在变体「${result.variant || "default"}」下已生成过`);
+    if (skipped.inBatch) reasons.push(`${skipped.inBatch} 条本批次已排队`);
+    if (added > 0) {
+      log(`已提交 ${entries.length} 条到后端队列（实际收下 ${added} 条）`);
+      if (reasons.length) log(`跳过：${reasons.join("，")}`);
+      setStatus(`后端已接管 ${added} 条`);
+    } else {
+      log(
+        `后端一条都没收下：${entries.length} 条全部被跳过（${reasons.join("，") || "原因未知"}）`,
+        "err"
+      );
+      setStatus("后端没有接收任何条目");
+    }
     await refreshBatchState();
   } catch (error) {
     setStatus(`提交失败：${error.message}`);
@@ -1414,16 +1877,81 @@ async function refreshBatchState() {
     runner.inflightCount = data.inflight || 0;
     runner.done = data.done || 0;
     runner.failed = data.failed || 0;
+    runner.running = Boolean(data.running);
+    runner.baseMeta = data.workflowMeta || {};
+    runner.baseLockedAt = data.workflowLockedAt || 0;
+    runner.variant = data.variant || "";
+    runner.queuedCount = (data.queuedIds || []).length;
 
-    $("run-state").textContent = data.accepting
+    // The runner keeps its last error until the next batch starts, so it
+    // is only news while the batch is still going. Once the batch is done the
+    // log keeps the history and the idle panel stays clean.
+    const batchState = data.accepting
       ? "运行中"
       : (data.inflight ? "收尾中" : (data.pending ? "待开始" : "空闲"));
+    const batchError = (data.accepting || data.pending || data.inflight) && data.lastError
+      ? ` · 出错：${data.lastError}`
+      : "";
+    $("run-state").textContent = batchState + batchError;
     updateCounts();
     renderBatchLog(data.log || []);
+    renderBatchBase();
+    renderInterrupted(data.interrupted);
 
-    if (data.lastError) setStatus(`批量执行：${data.lastError}`);
   } catch (error) {
     /* the panel is only a display; a hiccup here must not look like a stall */
+  }
+}
+
+/**
+ * Show that a previous batch did not survive.
+ *
+ * ComfyUI does not restore its queue across a restart, so an interrupted
+ * batch is only recoverable because the plugin kept a record of it.
+ */
+function renderInterrupted(info) {
+  const box = $("resume-box");
+  if (!box) return;
+
+  if (!info || !info.waiting) {
+    box.hidden = true;
+    return;
+  }
+
+  box.hidden = false;
+  const bits = [];
+  if (info.variant) bits.push(`变体 ${info.variant}`);
+  if (info.workflowLabel) bits.push(`工作流《${info.workflowLabel}》`);
+  bits.push(`${info.done || 0} 条已完成，${info.waiting} 条没跑完`);
+  if (info.failed) bits.push(`${info.failed} 条失败`);
+  if (info.updatedAt) bits.push(`中断于 ${info.updatedAt}`);
+  $("resume-detail").textContent = bits.join(" · ");
+}
+
+/** Continue the interrupted batch, using the workflow it was started with. */
+async function resumeBatch() {
+  $("btn-resume").disabled = true;
+  try {
+    const state = await postJSON("/cph/batch/resume", {});
+    log("已接上上次中断的批次", "ok");
+    setStatus("已接上，正在继续跑");
+    await refreshBatchState();
+  } catch (error) {
+    log(`接不上：${error.message}`, "err");
+    setStatus(`接不上：${error.message}`);
+  } finally {
+    $("btn-resume").disabled = false;
+  }
+}
+
+async function discardBatch() {
+  try {
+    await postJSON("/cph/batch/discard", {});
+    log("已丢弃上次中断的批次记录");
+    setStatus("已丢弃");
+    await refreshBatchState();
+  } catch (error) {
+    log(`丢弃失败：${error.message}`, "err");
   }
 }
 
@@ -1438,14 +1966,36 @@ function renderBatchLog(lines) {
 }
 
 async function stopBatch() {
-  await postJSON("/cph/batch/stop", {}).catch(() => {});
-  setStatus("已停止追加");
+  try {
+    await postJSON("/cph/batch/stop", {});
+    setStatus("已停止追加");
+  } catch (error) {
+    setStatus(`停止失败：${error.message}`);
+    log(`停止失败：${error.message}`, "err");
+  }
   await refreshBatchState();
 }
 
 async function clearBatch() {
-  await postJSON("/cph/batch/clear", {}).catch(() => {});
-  setStatus("已清空待发");
+  try {
+    await postJSON("/cph/batch/clear", {});
+    setStatus("已清空待发");
+  } catch (error) {
+    setStatus(`清空失败：${error.message}`);
+    log(`清空失败：${error.message}`, "err");
+  }
+  await refreshBatchState();
+}
+
+/** Forget which ids this batch claimed, so the same set can run again. */
+async function resetDedupe() {
+  try {
+    await postJSON("/cph/batch/reset-dedupe", {});
+    setStatus("已重置去重记录");
+  } catch (error) {
+    setStatus(`重置失败：${error.message}`);
+    log(`重置失败：${error.message}`, "err");
+  }
   await refreshBatchState();
 }
 
@@ -1453,6 +2003,15 @@ async function restoreQueue() {
   const saved = await fetchWithTimeout("/cph/queue").then((r) => r.json()).catch(() => null);
   const pending = (saved && saved.pending) || [];
   if (!pending.length) return;
+
+  // An interrupted batch is the more important leftover: it knows what was
+  // running and can be picked up again. The old stash is only a selection
+  // that was never sent, so it waits until the user has dealt with that one.
+  const state = await fetchWithTimeout("/cph/batch/state").then((r) => r.json()).catch(() => null);
+  if (state && state.interrupted && state.interrupted.waiting) {
+    log("检测到上次中断的批次，先处理它再恢复旧的暂存队列", "err");
+    return;
+  }
 
   try {
     // autoStart:false parks the batch until the user presses 开始执行.
@@ -1468,8 +2027,9 @@ async function restoreQueue() {
 }
 
 function updateCounts() {
+  const claimed = runner.queuedCount ? ` · 本批次已占 ${runner.queuedCount}` : "";
   $("run-counts").textContent =
-    `待发 ${runner.pendingCount || 0} · 进行 ${runner.inflightCount || 0} · 完成 ${runner.done} · 失败 ${runner.failed}`;
+    `待发 ${runner.pendingCount || 0} · 进行 ${runner.inflightCount || 0} · 完成 ${runner.done} · 失败 ${runner.failed}${claimed}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1566,6 +2126,128 @@ async function saveToken(action) {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* scheduled fetch                                                     */
+/* ------------------------------------------------------------------ */
+
+const scheduleState = { formLoaded: false, logRendered: "" };
+
+/** A plain GET against the plugin's own routes. */
+async function panelGet(path) {
+  const res = await fetchWithTimeout(path);
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
+  return data;
+}
+
+function readSchedule() {
+  return {
+    enabled: $("sc-enabled").checked,
+    frequency: $("sc-frequency").value,
+    weekday: Number($("sc-weekday").value) || 0,
+    time: $("sc-time").value || "09:00",
+    count: Number($("sc-count").value) || 100,
+    media: $("sc-media").value,
+    onlyPrompt: $("sc-only-prompt").checked,
+    skipSaved: $("sc-skip-saved").checked,
+  };
+}
+
+/** Fill the form from the stored schedule. Only on load and after a save —
+ * a poll must never overwrite what the user is typing. */
+function applyScheduleForm(cfg) {
+  if (!cfg) return;
+  if (cfg.enabled !== undefined) $("sc-enabled").checked = !!cfg.enabled;
+  if (cfg.frequency) $("sc-frequency").value = cfg.frequency;
+  if (cfg.weekday !== undefined) $("sc-weekday").value = String(cfg.weekday);
+  if (cfg.time) $("sc-time").value = cfg.time;
+  if (cfg.count) $("sc-count").value = String(cfg.count);
+  if (cfg.media) $("sc-media").value = cfg.media;
+  if (cfg.onlyPrompt !== undefined) $("sc-only-prompt").checked = !!cfg.onlyPrompt;
+  if (cfg.skipSaved !== undefined) $("sc-skip-saved").checked = !!cfg.skipSaved;
+  $("sc-weekday").disabled = cfg.frequency !== "weekly";
+}
+
+/** The status line and the log; safe to call on every poll. */
+function applyScheduleStatus(data) {
+  if (!data) return;
+  const status = $("sc-status");
+  if (data.running) {
+    status.textContent = "正在执行…";
+  } else if (data.config && data.config.enabled) {
+    status.textContent = `下次运行 ${data.nextRun || "?"}${data.lastRun ? ` · 上次 ${data.lastRun}` : ""}`;
+  } else {
+    status.textContent = "未启用";
+  }
+
+  const lines = data.log || [];
+  const text = lines.join("\n");
+  if (text === scheduleState.logRendered) return;
+  scheduleState.logRendered = text;
+
+  const host = $("sc-log");
+  host.textContent = "";
+  for (const line of lines) {
+    const el = document.createElement("div");
+    el.textContent = line;
+    host.appendChild(el);
+  }
+  host.scrollTop = host.scrollHeight;
+}
+
+async function saveSchedule() {
+  try {
+    const filters = await withResolvedTags(readFilters());
+    const data = await postJSON("/cph/schedule", { ...readSchedule(), filters });
+    scheduleState.formLoaded = true;
+    applyScheduleForm(data.config || {});
+    applyScheduleStatus(data);
+    setStatus("定时任务已保存");
+  } catch (error) {
+    setStatus(`保存定时任务失败：${error.message}`);
+  }
+}
+
+async function runScheduleNow() {
+  try {
+    const filters = await withResolvedTags(readFilters());
+    const data = await postJSON("/cph/schedule/run", {
+      config: { ...readSchedule(), filters },
+    });
+    applyScheduleStatus(data);
+    setStatus(data.started ? "已开始执行" : "已经在执行了");
+  } catch (error) {
+    setStatus(`执行失败：${error.message}`);
+  }
+}
+
+async function pollSchedule() {
+  try {
+    const data = await panelGet("/cph/schedule");
+    if (!scheduleState.formLoaded) {
+      scheduleState.formLoaded = true;
+      applyScheduleForm(data.config || {});
+    }
+    applyScheduleStatus(data);
+  } catch (error) {
+    // An older ComfyUI without the route: say so once, then stay quiet.
+    if (!scheduleState.logRendered) {
+      scheduleState.logRendered = "x";
+      $("sc-status").textContent = "后端未更新（重启 ComfyUI 后可用）";
+    }
+  }
+}
+
+function initSchedule() {
+  $("sc-save").addEventListener("click", saveSchedule);
+  $("sc-run").addEventListener("click", runScheduleNow);
+  $("sc-frequency").addEventListener("change", () => {
+    $("sc-weekday").disabled = $("sc-frequency").value !== "weekly";
+  });
+  pollSchedule();
+  setInterval(pollSchedule, 3000);
+}
+
 function init() {
   $("f-bm-all").addEventListener("change", refreshBaseModelOptions);
   $("f-bm-none").addEventListener("change", (event) => {
@@ -1587,6 +2269,7 @@ function init() {
   for (const id of ["t-inject", "t-positive", "t-negative", "t-save", "t-seed", "t-vary-seed"]) {
     $(id).addEventListener("change", renderInjectionPlan);
   }
+  $("t-variant").addEventListener("input", renderVariantHint);
 
   $("btn-fetch").addEventListener("click", () => fetchFirstPage());
   $("banner-retry").addEventListener("click", () => {
@@ -1653,21 +2336,42 @@ function init() {
       setZoom(!$("viewer-stage").classList.contains("zoomed"));
     }
   });
+  // The button is the switch for the author filter: with a value set, a
+  // second click cancels it. Folding the input away while the filter stays
+  // applied is the trap — the list keeps coming from that author, the button
+  // keeps saying who, and there is nothing left to undo it with.
   $("btn-author").addEventListener("click", () => {
     const row = $("author-row");
-    row.hidden = !row.hidden;
-    if (!row.hidden) $("f-author").focus();
+    const input = $("f-author");
+    if (row.hidden) {
+      row.hidden = false;
+      input.focus();
+      return;
+    }
+    const wasSet = Boolean(input.value.trim());
+    input.value = "";
+    row.hidden = true;
+    renderAuthorButton();
+    if (wasSet) {
+      setStatus("已取消作者筛选");
+      fetchFirstPage();
+    }
   });
   $("f-author").addEventListener("input", renderAuthorButton);
 
   $("btn-token-save").addEventListener("click", () => saveToken("save"));
   $("btn-token-clear").addEventListener("click", () => saveToken("clear"));
   $("btn-run").addEventListener("click", enqueueSelected);
+  $("wf-select").addEventListener("change", selectWorkflowInstance);
   $("btn-stop").addEventListener("click", stopBatch);
   $("btn-clear-queue").addEventListener("click", clearBatch);
+  $("btn-reset-dedupe").addEventListener("click", resetDedupe);
+  $("btn-resume").addEventListener("click", resumeBatch);
+  $("btn-discard").addEventListener("click", discardBatch);
 
   // Paging is explicit now: no scroll-triggered loading.
   initConfig();
+  initSchedule();
   initBaseModels();
   initTags();
   refreshSavedIndex();

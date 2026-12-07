@@ -48,7 +48,7 @@
         </label>
         <label class="author-cell">
           作者
-          <button id="btn-author" type="button">未设置</button>
+          <button id="btn-author" type="button" title="点一下填作者，再点一下取消这个筛选">未设置</button>
         </label>
         <label>modelId
           <input id="f-modelId" type="number" placeholder="可用下方搜索自动填入" />
@@ -180,10 +180,69 @@
     </details>
 
     <details open>
+      <summary>定时抓取</summary>
+      <div class="grid-form">
+        <label>频率
+          <select id="sc-frequency">
+            <option value="daily">每天</option>
+            <option value="weekly">每周</option>
+          </select>
+        </label>
+        <label>星期（仅每周）
+          <select id="sc-weekday">
+            <option value="0">周一</option>
+            <option value="1">周二</option>
+            <option value="2">周三</option>
+            <option value="3">周四</option>
+            <option value="4">周五</option>
+            <option value="5">周六</option>
+            <option value="6">周日</option>
+          </select>
+        </label>
+        <label>时间
+          <input id="sc-time" type="time" value="09:00" />
+        </label>
+        <label>每次条数
+          <input id="sc-count" type="number" min="1" max="1000" value="100" />
+        </label>
+        <label>素材类型
+          <select id="sc-media">
+            <option value="both">图片 + 视频</option>
+            <option value="image">只要图片</option>
+            <option value="video">只要视频</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label class="inline"><input id="sc-enabled" type="checkbox" /> 启用定时</label>
+        <label class="inline"><input id="sc-only-prompt" type="checkbox" checked /> 只抓有 prompt 的</label>
+        <label class="inline"><input id="sc-skip-saved" type="checkbox" checked /> 跳过已保存的</label>
+      </div>
+      <div class="row">
+        <button id="sc-save">保存定时任务</button>
+        <button id="sc-run">立即执行一次</button>
+        <span id="sc-status" class="muted">未启用</span>
+      </div>
+      <div class="row">
+        <span class="muted">抓取条件取左侧「筛选」区当前的条件，保存时快照</span>
+      </div>
+      <div id="sc-log" class="log"></div>
+    </details>
+
+    <details open>
       <summary>送入工作流节点</summary>
       <div class="row">
         <button id="btn-send" class="primary">写入 CPH Prompt List</button>
         <span class="muted">需要画布里存在该节点</span>
+      </div>
+      <div class="row">
+        <select id="wf-select" class="wf-pick"></select>
+      </div>
+      <div class="row">
+        <span id="wf-age" class="muted">画布工作流：等待同步…</span>
+      </div>
+      <div class="row">
+        <span id="wf-source" class="muted"></span>
       </div>
     </details>
 
@@ -215,6 +274,10 @@
         <label>输出子目录前缀
           <input id="t-prefix" type="text" value="cph_runs" />
         </label>
+        <label class="wide">变体名（对比时区分模型；留空 = 用当前工作流名）
+          <input id="t-variant" type="text" placeholder="例如 flux_dev / sdxl_base" />
+          <span id="t-variant-hint" class="muted"></span>
+        </label>
       </div>
       <div class="row">
         <label class="inline"><input id="t-vary-seed" type="checkbox" checked /> 每条队列项换不同种子（否则图会完全重复）</label>
@@ -223,19 +286,41 @@
         <span id="t-plan" class="muted">批量执行方式：等待画布工作流同步…</span>
       </div>
       <div class="row">
+        <span id="t-base" class="muted">批量基准工作流：尚未锁定</span>
+      </div>
+      <div class="row">
         <button id="btn-run" class="primary">开始执行</button>
         <button id="btn-stop">停止追加</button>
         <button id="btn-clear-queue">清空待发</button>
+        <button id="btn-reset-dedupe">重置去重</button>
       </div>
       <div class="row">
-        <label class="inline"><input id="t-skip-saved" type="checkbox" checked /> 跳过已保存过的 ID（<span id="t-saved-count">加载中</span>）</label>
-        <label class="inline"><input id="t-dedupe" type="checkbox" checked /> 同批次内自动去重</label>
+        <label class="inline"><input id="t-skip-saved" type="checkbox" checked /> 跳过本变体已生成过的 ID（<span id="t-saved-count">加载中</span>）</label>
+        <label class="inline"><input id="t-dedupe" type="checkbox" checked /> 同批次内自动去重（跳过本批次已排队的 ID）</label>
       </div>
       <div class="row">
         <span id="run-state" class="status">未运行</span>
         <span id="run-counts" class="muted">待发 0 · 进行 0 · 完成 0 · 失败 0</span>
       </div>
+      <div id="resume-box" class="resume-box" hidden>
+        <div class="resume-text">
+          <strong>上次批量被中断了</strong>
+          <span id="resume-detail" class="muted"></span>
+        </div>
+        <div class="row">
+          <button id="btn-resume" class="primary">接着跑</button>
+          <button id="btn-discard">丢弃这批</button>
+        </div>
+      </div>
       <div id="run-log" class="log"></div>
+    </details>
+
+    <details open>
+      <summary>产出物对比</summary>
+      <div class="row">
+        <a class="pill link" id="btn-pairs" href="/cph/compare" target="_blank" rel="noopener">打开对比页面 ↗</a>
+        <span class="muted">原图与生成图并排对比，显示尺寸差异与 prompt</span>
+      </div>
     </details>
   </section>
 </main>
@@ -253,7 +338,10 @@
         <button id="viewer-close" title="关闭（Esc）">✕</button>
       </span>
     </div>
-    <div id="viewer-stage" class="viewer-stage"><img id="viewer-img" alt="" /></div>
+    <div id="viewer-stage" class="viewer-stage">
+      <img id="viewer-img" alt="" />
+      <video id="viewer-video" controls playsinline hidden></video>
+    </div>
     <div id="viewer-meta" class="viewer-meta"></div>
   </div>
 </div>

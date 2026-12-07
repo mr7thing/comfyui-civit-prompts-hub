@@ -63,6 +63,22 @@ def get_proxy():
     return _windows_proxy()
 
 
+# Civitai serves its mature library from a second domain (civitai.red) and
+# redirects there from the main site, so a saved link pointing straight at
+# the red domain saves the user that extra hop.
+DEFAULT_SOURCE_HOST = "https://civitai.red"
+
+
+def get_source_host():
+    """The site a saved source link should point at."""
+    value = str(load_config().get("source_host") or "").strip().rstrip("/")
+    if not value:
+        return DEFAULT_SOURCE_HOST
+    if not value.startswith(("http://", "https://")):
+        value = "https://" + value
+    return value
+
+
 def detected_proxy():
     """The proxy found in the Windows settings, ignoring our own overrides."""
     return _windows_proxy()
@@ -204,6 +220,7 @@ def public_state():
         "proxy_detected": detected_proxy(),
         "proxy_enabled": cfg.get("proxy_enabled", True),
         "proxy_configured": cfg.get("proxy"),
+        "source_host": get_source_host(),
         "output_dir": cfg.get("output_dir"),
 
         # Other components inside this process (ComfyUI-Manager, ComfyUI's own

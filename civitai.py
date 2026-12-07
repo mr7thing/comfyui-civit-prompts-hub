@@ -19,6 +19,14 @@ import aiohttp
 API_ROOT = "https://civitai.com/api/v1"
 MAX_LIMIT = 200
 
+# An image is a few megabytes, a video is tens of them, so the ceiling for a
+# download cannot be the same for both.
+IMAGE_MAX_BYTES = 64 * 1024 * 1024
+VIDEO_MAX_BYTES = 512 * 1024 * 1024
+
+IMAGE_EXTS = ("jpg", "jpeg", "png", "webp", "gif", "avif")
+VIDEO_EXTS = ("mp4", "webm", "mov", "m4v", "mkv")
+
 # Query parameters accepted by GET /images. Anything else is dropped so the
 # cursor stays continuable.
 PARAM_KEYS = (
@@ -36,6 +44,10 @@ PARAM_KEYS = (
     "tags",
     "type",
     "baseModels",
+    # Only honoured by /images when modelId is set without a modelVersionId,
+    # and only while page * limit stays at or below 1000; past that the API
+    # answers 429. The cursor path is used for everything else.
+    "page",
 )
 
 SORTS = ("Most Reactions", "Most Comments", "Most Collected", "Newest", "Oldest", "Random")
@@ -44,10 +56,13 @@ MEDIA_TYPES = ("image", "video", "audio")
 
 # Authoritative enum, taken from the API itself: sending an unknown value makes
 # /images answer 400 with a ZodError listing every accepted option.
+# The param that validates is ``baseModels`` (plural). The singular
+# ``baseModel`` is silently ignored, so it cannot be used to get this list.
 BASE_MODELS = (
     "Anima", "AuraFlow", "Chroma", "CogVideoX", "Ernie", "Flux.1 S", "Flux.1 D",
     "Flux.1 Krea", "Flux.1 Kontext", "Flux.2 D", "Flux.2 Klein 9B",
     "Flux.2 Klein 9B-base", "Flux.2 Klein 4B", "Flux.2 Klein 4B-base", "Flux.3",
+    "Flux.3 Klein", "Flux.3 Klein-base", "MOSS Image",
     "Flux 3 Video", "Grok", "HappyHorse", "HiDream", "HiDream-O1", "Hunyuan 1",
     "Hunyuan Video", "Ideogram 4.0", "Ideogram 4.5", "Boogu", "Illustrious",
     "Imagen4", "Kolors", "Krea 2", "Krea 2 Turbo", "Krea 3", "LTXV", "LTXV2",
@@ -76,7 +91,8 @@ BASE_MODEL_SET = frozenset(BASE_MODELS)
 IMAGE_BASE_MODELS = (
     "Anima", "AuraFlow", "Chroma", "Ernie", "Flux.1 S", "Flux.1 D", "Flux.1 Krea",
     "Flux.1 Kontext", "Flux.2 D", "Flux.2 Klein 9B", "Flux.2 Klein 9B-base",
-    "Flux.2 Klein 4B", "Flux.2 Klein 4B-base", "Flux.3", "Grok", "HappyHorse",
+    "Flux.2 Klein 4B", "Flux.2 Klein 4B-base", "Flux.3", "Flux.3 Klein",
+    "Flux.3 Klein-base", "MOSS Image", "Grok", "HappyHorse",
     "HiDream", "HiDream-O1", "Ideogram 4.0", "Ideogram 4.5", "Boogu",
     "Illustrious", "Imagen4", "Kolors", "Krea 2", "Krea 2 Turbo", "Krea 3",
     "Lens", "Lumina", "MageFlow", "MAI", "Nano Banana", "NoobAI", "ODOR",
@@ -158,7 +174,7 @@ def build_params(filters, with_meta=True):
                     value = str(value).strip()
                 if value:
                     params[key] = value
-        elif key in ("modelId", "modelVersionId", "postId", "imageId", "userId", "browsingLevel"):
+        elif key in ("modelId", "modelVersionId", "postId", "imageId", "userId", "browsingLevel", "page"):
             params[key] = int(value)
         else:
             params[key] = str(value)
@@ -271,8 +287,10 @@ async def get(session, url, params=None, headers=None, proxy=None, retries=5):
 
 
 
-def new_session():
-    timeout = aiohttp.ClientTimeout(total=60, connect=15)
+def new_session(timeout=None):
+    """A client session. The timeout is per call, so a long video can pass
+    its own generous limit instead of sharing the default one."""
+    timeout = timeout or aiohttp.ClientTimeout(total=60, connect=15)
     return aiohttp.ClientSession(timeout=timeout, raise_for_status=False)
 
 
@@ -458,8 +476,14 @@ async def download(session, url, proxy=None, max_bytes=64 * 1024 * 1024):
 
 
 def extension_for(url):
-    """Best-effort file extension from a Civitai CDN url."""
+    """Best-effort file extension from a Civitai CDN url.
+
+    A video is served from the very same host as the images, only with an
+    .mp4 suffix, so the extension has to survive the trip to disk.
+    """
     path = (url or "").split("?")[0]
     suffix = path.rsplit(".", 1)[-1].lower() if "." in path else ""
-    return suffix if suffix in ("jpg", "jpeg", "png", "webp", "gif", "avif") else "jpg"
+    if suffix in IMAGE_EXTS or suffix in VIDEO_EXTS:
+        return suffix
+    return "jpg"
 

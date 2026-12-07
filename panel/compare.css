@@ -1,0 +1,194 @@
+/* Produced-artefact compare page.
+ *
+ * The panel squeezes this into a 380px sidebar, which is too narrow to
+ * actually compare anything. This page gives the whole window to the job:
+ * original on the left, every variant to its right, prompt underneath.
+ */
+
+.compare-body { background: var(--bg); }
+
+.compare-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  position: sticky;
+  top: 47px;
+  z-index: 9;
+}
+.compare-toolbar .inline {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.compare-toolbar input[type="search"] { width: 200px; }
+/* Pushes the search field to the right, away from the filters. */
+.toolbar-gap { flex: 1 1 auto; }
+
+.compare-main { padding: 12px 16px 40px; }
+
+/* ------------------------------------------------------------------ */
+/* one group: the original, its variants, and the prompt              */
+/* ------------------------------------------------------------------ */
+
+.cmp-group {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  margin-bottom: 12px;
+  overflow: hidden;
+}
+
+.cmp-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: #191c21;
+}
+.cmp-group-id {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.cmp-group-name {
+  font-size: 11px;
+  color: var(--muted);
+}
+.cmp-group-badges { display: flex; gap: 4px; margin-left: auto; }
+.cmp-badge {
+  background: rgba(0,0,0,.5);
+  padding: 1px 7px;
+  border-radius: 3px;
+  font-size: 10px;
+  color: var(--muted);
+}
+.cmp-badge.ok { color: var(--ok); }
+.cmp-badge.warn { color: #e0b45e; }
+
+.cmp-row {
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  align-items: flex-start;
+}
+
+/* The original gets a fixed column; the variants scroll beside it. */
+.cmp-original {
+  flex: 0 0 auto;
+  width: 240px;
+}
+.cmp-variants {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+}
+
+.cmp-cell {
+  margin: 0;
+  flex: 0 0 auto;
+  width: 240px;
+}
+.cmp-cell img {
+  display: block;
+  width: 240px;
+  height: 200px;
+  object-fit: contain;
+  background: #0b0d10;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  cursor: zoom-in;
+}
+.cmp-cell img:hover { border-color: var(--accent); }
+.cmp-cell figcaption {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cmp-cell .cmp-size { color: #b9c0cc; }
+/* A size that does not match the original is the whole point of the view. */
+.cmp-cell .cmp-size.mismatch { color: #e0b45e; font-weight: 600; }
+.cmp-cell .cmp-variant {
+  color: var(--accent);
+  font-weight: 600;
+}
+.cmp-cell .cmp-variant.unlabeled { color: var(--muted); font-weight: 400; }
+.cmp-cell .cmp-extra { font-size: 10px; color: #6d7684; }
+
+.cmp-missing {
+  width: 240px;
+  height: 200px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0b0d10;
+  border: 1px dashed var(--line);
+  border-radius: 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* The prompt is the reason for the whole exercise, so it is always shown. */
+.cmp-prompt {
+  margin: 0 12px 12px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: #c6ccd6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 7em;
+  overflow: auto;
+}
+.cmp-prompt .cmp-prompt-label {
+  color: var(--muted);
+  font-size: 10px;
+  margin-right: 6px;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.cmp-prompt mark {
+  background: rgba(255, 205, 80, .28);
+  color: #ffe6a8;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.cmp-empty {
+  padding: 60px 20px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.cmp-more {
+  display: block;
+  width: 100%;
+  margin: 4px 0 16px;
+  padding: 8px;
+  background: transparent;
+  border: 1px dashed var(--line);
+  border-radius: 5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.cmp-more:hover { color: var(--text); border-color: var(--accent); }
+
+.pill.link {
+  text-decoration: none;
+  color: var(--muted);
+}
+.pill.link:hover { color: var(--accent); border-color: var(--accent); }

@@ -133,23 +133,62 @@ def comfyui_prompts(workflow, kind):
     return positive, negative
 
 
+def _record_meta(record):
+    """The metadata dict of one record, unwrapped.
+
+    A lookup by imageId comes back as {"id": ..., "meta": {...}}; the real
+    metadata is one level deeper there.
+    """
+    meta = (record or {}).get("meta") or {}
+    if not isinstance(meta, dict):
+        return {}
+    nested = meta.get("meta")
+    if isinstance(nested, dict) and "prompt" not in meta:
+        return nested
+    return meta
+
+
+def _thumbnail_url(record):
+    """The still frame Civitai generates for a video post, if there is one.
+
+    Videos carry a thumbnail (a jpeg of the first frame, ~400 KB) next to the
+    mp4 (~4 MB), which is the cheap way to show them.
+    """
+    thumb = (record or {}).get("thumbnail")
+    if isinstance(thumb, dict):
+        return thumb.get("url")
+    return None
+
+
+def has_prompt(record):
+    """Does this item carry a usable prompt?
+
+    The cheap test looks at the metadata keys, and only when one of them is
+    present is the workflow parsed: a ComfyUI graph is large, and parsing
+    every one of them on each page load would be wasteful.
+    """
+    meta = _record_meta(record)
+    if not any(key in meta for key in ("prompt", "negativePrompt", "workflow", "comfy")):
+        return False
+    prompt = parse_image(record)["prompt"]
+    return isinstance(prompt, str) and bool(prompt.strip())
+
+
 def parse_image(record):
     """Normalise one Civitai image item.
 
     Returns a dict with prompt / negative / workflow plus the identity fields
     needed for naming and manifest linkage.
     """
-    meta = record.get("meta") or {}
-
-    # A lookup by imageId comes back as {"id": ..., "meta": {...}}; the real
-    # metadata is one level deeper there.
-    nested = meta.get("meta")
-    if isinstance(nested, dict) and "prompt" not in meta:
-        meta = nested
+    meta = _record_meta(record)
 
     workflow, kind = parse_workflow(meta)
 
     prompt = meta.get("prompt")
+    if isinstance(prompt, str) and not prompt.strip():
+        # A prompt of pure whitespace is no prompt at all, and it must not
+        # hide the real one inside the embedded workflow.
+        prompt = None
     negative = meta.get("negativePrompt")
 
     if not prompt and kind == "a1111" and workflow:
@@ -175,6 +214,10 @@ def parse_image(record):
         "width": record.get("width"),
         "height": record.get("height"),
         "stats": record.get("stats"),
+        # "image" or "video". A video's url is an mp4, its thumbnail the
+        # first frame.
+        "mediaType": str(record.get("type") or "image").lower(),
+        "thumbnail": _thumbnail_url(record),
         "prompt": prompt or "",
         "negative": negative or "",
         "workflow_kind": kind,

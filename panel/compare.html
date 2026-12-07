@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>产出物对比 · Civit Prompts Hub</title>
+<link rel="stylesheet" href="/cph/panel.css" />
+<link rel="stylesheet" href="/cph/compare.css" />
+</head>
+<body class="compare-body">
+
+<header class="bar">
+  <h1>产出物对比</h1>
+  <div class="bar-right">
+    <span id="pairs-count" class="pill">加载中</span>
+    <a id="back-panel" class="pill link" href="/cph/">← 返回面板</a>
+  </div>
+</header>
+
+<div id="banner" class="banner" hidden>
+  <span id="banner-text"></span>
+  <button id="banner-retry">重试</button>
+</div>
+
+<div class="compare-toolbar">
+  <button id="btn-pairs" class="primary">刷新产出物</button>
+
+  <label class="inline">变体
+    <select id="p-variant"><option value="">全部</option></select>
+  </label>
+
+  <label class="inline"><input id="p-mismatch" type="checkbox" /> 只看尺寸不一致</label>
+  <label class="inline"><input id="p-hide-original" type="checkbox" /> 隐藏原图</label>
+
+  <span class="toolbar-gap"></span>
+
+  <label class="inline">搜索 prompt / id
+    <input id="p-search" type="search" placeholder="输入关键词过滤" />
+  </label>
+
+  <span id="p-visible" class="muted"></span>
+</div>
+
+<main class="compare-main">
+  <div id="pairs-list" class="pairs-list"></div>
+</main>
+
+<div id="cmp-viewer" class="viewer" hidden>
+  <div id="cmp-backdrop" class="viewer-backdrop"></div>
+  <div class="viewer-box" role="dialog" aria-modal="true" aria-label="产出物对比">
+    <div class="viewer-head">
+      <span id="cmp-title" class="viewer-title"></span>
+      <span class="viewer-actions">
+        <span id="cmp-counter" class="muted"></span>
+        <button id="cmp-prev" title="上一张（←）">‹</button>
+        <button id="cmp-next" title="下一张（→）">›</button>
+        <button id="cmp-close" title="关闭（Esc）">✕</button>
+      </span>
+    </div>
+    <div id="cmp-stage" class="viewer-stage"><img id="cmp-img" alt="" /></div>
+    <div id="cmp-meta" class="viewer-meta"></div>
+  </div>
+</div>
+
+<script src="/cph/compare.js"></script>
+</body>
+</html>
