@@ -414,12 +414,29 @@ select[multiple] {
 }
 .viewer-meta .neg { margin-top: 6px; color: #b9c0cc; }
 
-.pager {
-  justify-content: center;
+/* One control bar, rendered twice: above the grid and below it. The copy
+   below sticks to the bottom of the window, so the pager and the selection
+   buttons stay reachable while a long list scrolls. */
+.controls {
+  justify-content: space-between;
+  gap: 8px;
+}
+.controls-pager {
+  display: flex;
+  align-items: center;
   gap: 6px;
-  margin: 12px 0 4px;
-  padding-top: 10px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+.controls-bottom {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  margin-top: 12px;
+  padding-top: 8px;
+  background: var(--panel);
   border-top: 1px solid var(--line);
+  box-shadow: 0 -8px 14px rgba(0, 0, 0, 0.35);
 }
 .pager-label { color: var(--muted); font-size: 12px; margin: 0 4px; }
 .pager-jump {
@@ -430,7 +447,7 @@ select[multiple] {
   color: var(--muted);
   font-size: 12px;
 }
-.pager button { padding: 3px 10px; }
+.controls-pager button { padding: 3px 10px; }
 
 .load-more { justify-content: center; }
 .sentinel { text-align: center; color: var(--muted); font-size: 11px; }

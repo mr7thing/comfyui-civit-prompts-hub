@@ -106,25 +106,30 @@
       </div>
     </details>
 
-    <div class="row">
+    <!-- One control bar, shown twice: this is the top copy, the bottom one
+         is cloned from it at startup so the two cannot drift apart. -->
+    <div class="row controls" id="controls-top">
       <span id="count">已加载 0 张</span>
       <button id="btn-select-all">全选已加载</button>
       <button id="btn-select-none">清空选择</button>
       <span id="selected-count" class="pill strong">已选 0</span>
+      <span class="controls-pager">
+        <button id="pg-first" title="第一页">«</button>
+        <button id="pg-prev">上一页</button>
+        <span class="pager-label">第 <span id="pg-cur">1</span> / <span id="pg-total">1</span> 页</span>
+        <button id="pg-next">下一页</button>
+        <button id="pg-last" title="最后一页">»</button>
+        <span class="pager-jump">
+          跳到第 <input id="pg-input" type="number" min="1" value="1" style="width:64px" /> 页
+          <button id="pg-go">跳转</button>
+        </span>
+      </span>
     </div>
 
     <div id="grid" class="grid"></div>
-    <div class="row pager">
-      <button id="pg-first" title="第一页">«</button>
-      <button id="pg-prev">上一页</button>
-      <span class="pager-label">第 <span id="pg-cur">1</span> / <span id="pg-total">1</span> 页</span>
-      <button id="pg-next">下一页</button>
-      <button id="pg-last" title="最后一页">»</button>
-      <span class="pager-jump">
-        跳到第 <input id="pg-input" type="number" min="1" value="1" style="width:64px" /> 页
-        <button id="pg-go">跳转</button>
-      </span>
-    </div>
+
+    <!-- Replaced at startup by a clone of #controls-top. -->
+    <div id="controls-bottom"></div>
   </section>
 
   <!-- ---------------- right: tasks ---------------- -->

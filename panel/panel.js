@@ -893,14 +893,47 @@ function reportFetchFailure(error, currentPage) {
   if (currentPage) setStatus(`停留在第 ${currentPage} 页`);
 }
 
+/** The control bar is rendered twice — above the grid and below it — so every
+ * value it shows has to reach both copies. The bottom one is a clone of the
+ * top one with "-b" on its ids, which keeps the two from drifting apart. */
+const BAR_SUFFIXES = ["", "-b"];
+
+function setBarText(id, value) {
+  for (const suffix of BAR_SUFFIXES) {
+    const el = $(id + suffix);
+    if (el) el.textContent = value;
+  }
+}
+
+function setBarDisabled(id, disabled) {
+  for (const suffix of BAR_SUFFIXES) {
+    const el = $(id + suffix);
+    if (el) el.disabled = disabled;
+  }
+}
+
+/** Copy the top control bar to the bottom of the grid. */
+function buildBottomControls() {
+  const slot = $("controls-bottom");
+  const copy = $("controls-top").cloneNode(true);
+  copy.id = "controls-bottom";
+  copy.classList.add("controls-bottom");
+  for (const el of copy.querySelectorAll("[id]")) el.id = el.id + "-b";
+  slot.replaceWith(copy);
+}
+
 function updatePager() {
-  $("pg-cur").textContent = String(state.page);
-  $("pg-total").textContent = String(state.hasMore ? state.lastPage + (state.hasMore ? 1 : 0) : state.lastPage);
-  $("pg-prev").disabled = state.page <= 1;
-  $("pg-first").disabled = state.page <= 1;
-  $("pg-next").disabled = !state.hasMore;
-  $("pg-last").disabled = !state.hasMore;
-  if (document.activeElement !== $("pg-input")) $("pg-input").value = String(state.page);
+  const total = String(state.hasMore ? state.lastPage + 1 : state.lastPage);
+  setBarText("pg-cur", String(state.page));
+  setBarText("pg-total", total);
+  setBarDisabled("pg-prev", state.page <= 1);
+  setBarDisabled("pg-first", state.page <= 1);
+  setBarDisabled("pg-next", !state.hasMore);
+  setBarDisabled("pg-last", !state.hasMore);
+  for (const suffix of BAR_SUFFIXES) {
+    const input = $("pg-input" + suffix);
+    if (input && document.activeElement !== input) input.value = String(state.page);
+  }
 }
 
 
@@ -1014,7 +1047,7 @@ function render() {
   const grid = $("grid");
   grid.textContent = "";
   state.items.forEach((item, index) => grid.appendChild(card(item, index)));
-  $("count").textContent = `第 ${state.page} 页显示 ${state.items.length} 张`;
+  setBarText("count", `第 ${state.page} 页显示 ${state.items.length} 张`);
   updateSelectedCount();
   updatePager();
 }
@@ -1023,10 +1056,13 @@ function refreshSelectionStyles() {
   for (const el of $("grid").children) {
     el.classList.toggle("selected", state.selected.has(Number(el.dataset.id)));
   }
+  // The select buttons change the selection without re-rendering the grid,
+  // so the counter has to be refreshed here or it keeps the old number.
+  updateSelectedCount();
 }
 
 function updateSelectedCount() {
-  $("selected-count").textContent = `已选 ${state.selected.size}`;
+  setBarText("selected-count", `已选 ${state.selected.size}`);
 }
 
 /** Selection spans pages, so resolve ids through the session-wide map. */
@@ -2249,6 +2285,7 @@ function initSchedule() {
 }
 
 function init() {
+  buildBottomControls();
   $("f-bm-all").addEventListener("change", refreshBaseModelOptions);
   $("f-bm-none").addEventListener("change", (event) => {
     if (!event.target.checked) return;
@@ -2280,14 +2317,16 @@ function init() {
     });
   });
 
-  $("pg-first").addEventListener("click", () => goToPage(1));
-  $("pg-prev").addEventListener("click", () => goToPage(state.page - 1));
-  $("pg-next").addEventListener("click", () => goToPage(state.page + 1));
-  $("pg-last").addEventListener("click", () => goToPage(state.lastPage + 1));
-  $("pg-go").addEventListener("click", () => goToPage(Number($("pg-input").value)));
-  $("pg-input").addEventListener("keydown", (event) => {
-    if (event.key === "Enter") goToPage(Number($("pg-input").value));
-  });
+  for (const suffix of BAR_SUFFIXES) {
+    $("pg-first" + suffix).addEventListener("click", () => goToPage(1));
+    $("pg-prev" + suffix).addEventListener("click", () => goToPage(state.page - 1));
+    $("pg-next" + suffix).addEventListener("click", () => goToPage(state.page + 1));
+    $("pg-last" + suffix).addEventListener("click", () => goToPage(state.lastPage + 1));
+    $("pg-go" + suffix).addEventListener("click", () => goToPage(Number($("pg-input" + suffix).value)));
+    $("pg-input" + suffix).addEventListener("keydown", (event) => {
+      if (event.key === "Enter") goToPage(Number($("pg-input" + suffix).value));
+    });
+  }
   $("f-only-prompt").addEventListener("change", () => {
     if (state.items.length) showPage(state.items, state.page);
   });
@@ -2298,14 +2337,16 @@ function init() {
   $("m-versions-close").addEventListener("click", () => {
     $("m-versions-wrap").hidden = true;
   });
-  $("btn-select-all").addEventListener("click", () => {
-    state.items.forEach((item) => state.selected.add(item.id));
-    refreshSelectionStyles();
-  });
-  $("btn-select-none").addEventListener("click", () => {
-    state.selected.clear();
-    refreshSelectionStyles();
-  });
+  for (const suffix of BAR_SUFFIXES) {
+    $("btn-select-all" + suffix).addEventListener("click", () => {
+      state.items.forEach((item) => state.selected.add(item.id));
+      refreshSelectionStyles();
+    });
+    $("btn-select-none" + suffix).addEventListener("click", () => {
+      state.selected.clear();
+      refreshSelectionStyles();
+    });
+  }
   $("btn-send").addEventListener("click", sendSelection);
   $("btn-save").addEventListener("click", saveSelection);
   $("btn-proxy-save").addEventListener("click", saveProxySettings);
