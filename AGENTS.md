@@ -417,6 +417,31 @@ getComputedStyle(document.getElementById('resume-box')).display
 > 用户看到的是「按钮上写着作者：某某，列表也只有那个作者，但没法取消」。
 > **折叠输入框 ≠ 取消筛选**，这两件事必须一起做。
 
+## 手机上打开面板（2026-12-08）
+
+面板现在同时照顾桌面宽屏和手机竖屏，两边的行为**不一样**，改前端时别只盯着一边。
+
+### `/cph` 不带斜杠 → 301 到 `/cph/`
+
+`/cph` 和 `/cph/` 在 aiohttp 里是两个**不同**的资源
+（`PlainResource._match` 是精确字符串比较，**不会自动补斜杠**）。
+以前裸 `/cph` 落到 ComfyUI 核心的 `web.static('/', web_root)` 兜底路由，
+回的是**空 body 的 chunked 404**（`Content-Type: application/octet-stream`）：
+响应本身合法，但 iOS Safari 看到「空体 + chunked 的 404」会报
+「服务器返回无效响应」（Chrome 是 ERR_INVALID_RESPONSE），
+在手机上看就像「面板打不开」。
+
+现在 `routes.py` 里显式注册了 `/cph` → **301** `/cph/`。
+
+> **踩过的坑**：catch-all `/cph/{name}` 救不了这个 —— 它匹配的是
+> 「`/cph/` + 一个名字」，裸 `/cph` 根本不够一段，只能自己注册一条。
+>
+> **注意**：这是**路由改动，要重启 ComfyUI 才生效**。
+> 在那之前手机上只能用带斜杠的 `http://<ip>:8188/cph/`。
+
+验证：`check_panel_redirect.py` —— 自己起一个 aiohttp 应用，把插件**真实的路由表**
+挂上去，再用 HTTP 打一遍，不需要 ComfyUI 在跑。
+
 ## 产出物对比（原图 ↔ 生成图）
 
 原图落在 `output/civitai/<run_id>/`，生成图落在 `output/<前缀>/`，**两者故意分开存放**。
@@ -600,6 +625,7 @@ node check_sync_tabs.mjs          # 工作流标签读取契约（对着真实�
 <install>\.venv\Scripts\python.exe check_batch_added.py   # 批量"实际收下几条 / 跳过原因"
 <install>\.venv\Scripts\python.exe check_schedule.py    # 定时抓取：选谁 / 什么时候触发
 <install>\.venv\Scripts\python.exe check_batch_resume.py   # 中断提醒：接着跑 / 丢弃这批
+<install>\.venv\Scripts\python.exe check_panel_redirect.py  # /cph 不带斜杠时的跳转
 <install>\.venv\Scripts\python.exe bench_pairs.py    # 对比页分段耗时（顺便把尺寸缓存填上）
 <install>\.venv\Scripts\python.exe bench_images.py   # 打开一张原图到底多贵（缓存的理由）
 ```

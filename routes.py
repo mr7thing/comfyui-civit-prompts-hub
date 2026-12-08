@@ -110,6 +110,18 @@ async def get_panel_index(request):
     return _panel_response(PANEL_DIR / "index.html")
 
 
+async def get_panel_redirect(request):
+    """Send /cph to /cph/.
+
+    The panel lives at /cph/, but a bare /cph is not one of our routes:
+    it falls through to ComfyUI's static file handler, which answers
+    with an empty chunked 404. iOS Safari calls that an invalid response
+    instead of a missing page, so the address looks broken on a phone.
+    A redirect is the honest answer — the panel really is at /cph/.
+    """
+    raise web.HTTPMovedPermanently("/cph/")
+
+
 async def get_compare_page(request):
     """The produced-artefact compare view, on its own page.
 
@@ -1048,6 +1060,9 @@ def register():
     # Order matters: the catch-all /cph/{name} must be registered last so that
     # /cph/config and friends are not swallowed by it.
     routes.get("/cph/")(get_panel_index)
+    # The bare /cph has to be a route of its own: the catch-all below
+    # matches /cph/<name> and would never see a bare /cph.
+    routes.get("/cph")(get_panel_redirect)
     # Must come before the catch-all below, which only serves .js/.css.
     routes.get("/cph/compare")(get_compare_page)
     routes.get("/cph/config")(get_config)
