@@ -530,3 +530,72 @@ select[multiple] {
 /* The hidden attribute has to win over the layout rules above. */
 .viewer-stage img[hidden],
 .viewer-stage video[hidden] { display: none; }
+
+/* ------------------------------------------------------------------ */
+/* narrow screens: the tasks pane becomes a drawer                     */
+/* ------------------------------------------------------------------ */
+
+/* The drawer only exists on a narrow screen. On a wide one the pane
+   stays where it was: next to the grid. */
+.tasks-toggle { display: none; }
+.tasks-backdrop { display: none; }
+.tasks-drawer-head { display: none; }
+
+@media (max-width: 760px) {
+  .bar { flex-wrap: wrap; row-gap: 6px; }
+  .bar h1 { font-size: 13px; }
+  .bar-right { flex-wrap: wrap; row-gap: 6px; }
+
+  main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tasks-toggle { display: inline-flex; align-items: center; }
+  .tasks-drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  /* The pane leaves the grid and becomes a sheet over it: a 380px column
+     would take the whole screen of a phone. */
+  .pane.tasks {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: auto;
+    width: min(380px, 92vw);
+    max-height: none;
+    margin: 0;
+    border-radius: 0;
+    border-right: 0;
+    z-index: 60;
+    overflow: auto;
+    transform: translateX(100%);
+    visibility: hidden;
+    transition: transform .18s ease, visibility 0s linear .18s;
+  }
+  body.tasks-open .pane.tasks {
+    transform: none;
+    visibility: visible;
+    transition: transform .18s ease, visibility 0s;
+  }
+  body.tasks-open { overflow: hidden; }
+  body.tasks-open .tasks-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background: rgba(0, 0, 0, .55);
+  }
+
+  /* The pager drops onto its own line instead of squeezing the buttons. */
+  .controls { justify-content: flex-start; }
+  .controls-pager { margin-left: 0; width: 100%; }
+  .pager-jump { margin-left: 0; }
+
+  .grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+}

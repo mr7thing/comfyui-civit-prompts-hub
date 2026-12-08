@@ -11,6 +11,7 @@
 <header class="bar">
   <h1>Civit Prompts Hub</h1>
   <div class="bar-right">
+    <button id="btn-tasks" class="tasks-toggle" type="button" aria-expanded="false" aria-controls="tasks-pane">任务面板</button>
     <span id="status" class="status">就绪</span>
     <span id="token-state" class="pill">token: 检测中</span>
     <span id="proxy-state" class="pill">proxy: -</span>
@@ -21,6 +22,8 @@
   <span id="banner-text"></span>
   <button id="banner-retry">重试</button>
 </div>
+
+<div id="tasks-backdrop" class="tasks-backdrop"></div>
 
 <main>
   <!-- ---------------- left: browse ---------------- -->
@@ -133,7 +136,11 @@
   </section>
 
   <!-- ---------------- right: tasks ---------------- -->
-  <section class="pane tasks">
+  <section class="pane tasks" id="tasks-pane">
+    <div class="tasks-drawer-head">
+      <strong>任务面板</strong>
+      <button id="btn-tasks-close" type="button">关闭</button>
+    </div>
     <details open>
       <summary>网络</summary>
       <div class="checks">

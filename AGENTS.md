@@ -442,6 +442,27 @@ getComputedStyle(document.getElementById('resume-box')).display
 验证：`check_panel_redirect.py` —— 自己起一个 aiohttp 应用，把插件**真实的路由表**
 挂上去，再用 HTTP 打一遍，不需要 ComfyUI 在跑。
 
+### 窄屏：右侧 tasks 面板变成抽屉
+
+窄屏（`@media (max-width: 760px)`）下 `main` 变成单列，`.pane.tasks` 变成
+`position: fixed` 的抽屉，默认在屏幕外（`translateX(100%)` + `visibility: hidden`）：
+
+- 顶栏的「任务面板」按钮（`.tasks-toggle`）把它拉出来
+- 抽屉里的「关闭」按钮、点遮罩、按 Esc 都能关
+- 抽屉是**盖在**网格上面的，不挤压网格（`body.tasks-open { overflow: hidden }`）
+- 上下两套分页控件在窄屏会**换行**（`.controls-pager { width: 100% }`），不溢出
+
+宽屏（> 760px）**完全不变**：两列网格、`.pane.tasks` 仍是 380px 的 sticky 侧栏、
+抽屉按钮 `display: none`。
+
+验证：`check_panel_mobile.py`（静态查契约）+ headless Edge 实测
+（390×844 和 1920×1080 两个视口各断言一遍）。
+
+> **踩过的坑**：拿工作树里的面板做浏览器验证时，如果把请求转发给正在跑的
+> ComfyUI 并**换掉 Host**，ComfyUI 的 `origin_only_middleware` 会因为 Host 和
+> Origin 对不上而回 **403**，看起来像「面板坏了」。转发时**保留浏览器发来的
+> Host** 就正常。
+
 ## 产出物对比（原图 ↔ 生成图）
 
 原图落在 `output/civitai/<run_id>/`，生成图落在 `output/<前缀>/`，**两者故意分开存放**。
@@ -626,6 +647,7 @@ node check_sync_tabs.mjs          # 工作流标签读取契约（对着真实�
 <install>\.venv\Scripts\python.exe check_schedule.py    # 定时抓取：选谁 / 什么时候触发
 <install>\.venv\Scripts\python.exe check_batch_resume.py   # 中断提醒：接着跑 / 丢弃这批
 <install>\.venv\Scripts\python.exe check_panel_redirect.py  # /cph 不带斜杠时的跳转
+<install>\.venv\Scripts\python.exe check_panel_mobile.py    # 窄屏抽屉 + 宽屏布局不回归
 <install>\.venv\Scripts\python.exe bench_pairs.py    # 对比页分段耗时（顺便把尺寸缓存填上）
 <install>\.venv\Scripts\python.exe bench_images.py   # 打开一张原图到底多贵（缓存的理由）
 ```

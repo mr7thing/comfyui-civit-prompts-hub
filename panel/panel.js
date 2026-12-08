@@ -2284,8 +2284,33 @@ function initSchedule() {
   setInterval(pollSchedule, 3000);
 }
 
+/* On a narrow screen the tasks pane is a drawer over the grid: a 380px
+   column would take the whole screen of a phone, so it slides in from
+   the right when the user asks for it, and the grid stays reachable.
+   On a wide screen the button is hidden and the pane sits in the
+   grid as before. */
+function setupTasksDrawer() {
+  const body = document.body;
+  const toggle = $("btn-tasks");
+  const setOpen = (open) => {
+    body.classList.toggle("tasks-open", open);
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  };
+  toggle.addEventListener("click", () => {
+    setOpen(!body.classList.contains("tasks-open"));
+  });
+  $("btn-tasks-close").addEventListener("click", () => setOpen(false));
+  $("tasks-backdrop").addEventListener("click", () => setOpen(false));
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && body.classList.contains("tasks-open")) {
+      setOpen(false);
+    }
+  });
+}
+
 function init() {
   buildBottomControls();
+  setupTasksDrawer();
   $("f-bm-all").addEventListener("change", refreshBaseModelOptions);
   $("f-bm-none").addEventListener("change", (event) => {
     if (!event.target.checked) return;
